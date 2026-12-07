@@ -13,6 +13,8 @@ The reports contain JSON, CSV, and HTML. They describe observable signals, not p
 
 Claude usage is deduplicated by session/agent/message ID within a transcript; conflicting usage rows are excluded. Identical files are skipped by content hash; ambiguous nonidentical transcripts with the same session ID are excluded from token and tool totals rather than summed. Claude input, output, cache reads and cache creation are separate. Codex uses the final monotonic cumulative counter, rejects resets and treats cached input and reasoning output as subsets. Cache-write is reported separately. A mixed-model session is not allocated to individual models.
 
+The quality section counts unclassified tool calls and shell or orchestration calls that could mutate files. High counts mean read and duplicate-work signals have incomplete tool coverage.
+
 Repeated reads (conservative invalidation), large outputs, repeated explicit errors, identical narrow status checks, session overlap, low cache fraction, Claude input growth, sidechain usage and repeated image-path reads are preliminary diagnostics. Recovery loops, post-completion activity and scriptable judgment remain undetermined. Codex error detection and shell-based file-read recognition are not implemented. Same paths on different machines are not automatically matched. Observed overlap does not prove duplicate work. Large-output thresholds are bytes, not tokens. No waste-token attribution, savings ratio or business gate is inferred.
 
 Synthetic examples only. Log formats can change; verify coverage and counter semantics before trusting totals. MIT.

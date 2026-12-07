@@ -191,6 +191,10 @@ def codex(path,quality):
 
 def summarize(s,large_bytes):
     counts=Counter(); last_read=set(); previous_status=None; previous_error=None
+    # Unknown tool schemas make duplicate-read and mutation signals incomplete.
+    # Report the coverage gap instead of treating those calls as safe reads.
+    s.quality["unclassified_tool_calls"] = sum(c.kind == "other" for c in s.calls)
+    s.quality["unknown_mutation_calls"] = sum(c.kind == "unknown_mutation" for c in s.calls)
     for c in s.calls:
         if c.kind=="read" and c.target:
             if c.target in last_read:
@@ -250,6 +254,8 @@ def analyze(roots,large_bytes=32768):
                     existing.quality["counter_reset"]+=int(provider=="codex")
                 else:sessions[key]=s
     rows=[summarize(s,large_bytes) for s in sessions.values()]
+    for key in ("unclassified_tool_calls", "unknown_mutation_calls"):
+        quality[key]=sum(row["quality"].get(key,0) for row in rows)
     grouped=defaultdict(list)
     for row in rows:
         if row["start"] is not None and row["end"] is not None and not row["sidechain"] and row["project_hash"]!="unknown":

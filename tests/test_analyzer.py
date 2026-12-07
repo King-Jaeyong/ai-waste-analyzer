@@ -41,7 +41,14 @@ class Tests(unittest.TestCase):
         self.put("a.jsonl",rows);r=self.run_analysis()["sessions"][0]["signals"];self.assertEqual(r["repeated_read"],1);self.assertEqual(r["repeated_image_read"],1)
     def test_unknown_mutation(self):
         self.put("a.jsonl",[assistant("a",blocks=[use("1","Read",{"file_path":"x"})]),assistant("b",blocks=[use("2","Bash",{"command":"some command"})]),assistant("c",blocks=[use("3","Read",{"file_path":"x"})])])
-        self.assertNotIn("repeated_read",self.run_analysis()["sessions"][0]["signals"])
+        row=self.run_analysis()["sessions"][0]
+        self.assertNotIn("repeated_read",row["signals"])
+        self.assertEqual(row["quality"]["unknown_mutation_calls"],1)
+    def test_unclassified_tool_coverage(self):
+        self.put("a.jsonl",[assistant(blocks=[use("1","UnrecognizedTool",{"file_path":"x"})])])
+        row=self.run_analysis()["sessions"][0]
+        self.assertEqual(row["quality"]["unclassified_tool_calls"],1)
+        self.assertNotIn("repeated_read",row["signals"])
     def test_error_and_status(self):
         rows=[]
         for i in range(2):
