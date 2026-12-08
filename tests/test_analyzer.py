@@ -54,6 +54,13 @@ class Tests(unittest.TestCase):
         for i in range(2):
             rows.extend([assistant(str(i),blocks=[use(str(i),"Bash",{"command":"git status"})]),result(str(i),"private synthetic error output"*3,True)])
         self.put("a.jsonl",rows);r=self.run_analysis()["sessions"][0]["signals"];self.assertEqual(r["repeated_status"],1);self.assertEqual(r["repeated_error"],1);self.assertEqual(r["large_output"],2)
+    def test_exec_orchestration_is_mutation_barrier(self):
+        rows=[event("response_item",{"type":"function_call","name":name,"call_id":str(i),"arguments":args}) for i,(name,args) in enumerate([("read_file",{"path":"x"}),("exec","await tools.exec_command({cmd: synthetic})"),("read_file",{"path":"x"})])]
+        self.put("a.jsonl",rows)
+        row=self.run_analysis("codex")["sessions"][0]
+        self.assertNotIn("repeated_read",row["signals"])
+        self.assertEqual(row["quality"]["unknown_mutation_calls"],1)
+        self.assertEqual(row["quality"]["unclassified_tool_calls"],0)
     def test_codex_cmd_status(self):
         rows=[event("response_item",{"type":"function_call","name":"exec_command","call_id":str(i),"arguments":json.dumps({"cmd":"git status --short"})}) for i in range(2)]
         self.put("a.jsonl",rows)
