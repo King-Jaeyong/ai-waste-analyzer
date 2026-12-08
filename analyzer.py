@@ -102,8 +102,11 @@ def make_call(name,args,cwd):
     # Unknown commands might write files; invalidate prior read evidence.
     elif name.lower() in ("bash","exec_command","shell_command","terminal","apply_patch"):category="unknown_mutation"
     elif name.lower() in ("grep","glob","websearch","webfetch","search"):category="search"
-    cmd=a.get("command")
-    is_status=status_command(cmd)
+    # Codex exec_command uses cmd; Claude Bash uses command.
+    # Only known shell tools can provide evidence of a status-only call.
+    shell_tool=name.lower() in ("bash","exec_command","shell_command","terminal")
+    cmd=a.get("command",a.get("cmd"))
+    is_status=shell_tool and status_command(cmd)
     if is_status:category="status"
     return Call(category,path_key(cwd,target),h(packed([name,args])),isinstance(target,str) and target.lower().endswith((".png",".jpg",".jpeg",".webp",".gif")),is_status)
 
