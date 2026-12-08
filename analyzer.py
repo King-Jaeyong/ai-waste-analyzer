@@ -234,13 +234,31 @@ def summarize(s,large_bytes):
         if read/denom<0.25:counts["low_cache_fraction"]+=1
     return {"provider":s.provider,"session_hash":s.sid,"project_hash":s.project,"model":next(iter(s.models)) if len(s.models)==1 else "mixed_or_unknown","sidechain":s.sidechain,"start":s.start,"end":s.end,"calls":len(s.calls),"fresh_input":fresh,"output":out,"cache_read":read,"cache_write":write,"reasoning_output_subset":reasoning,"total_tokens":total,"quality":dict(s.quality),"signals":dict(counts)}
 
-def analyze(roots,large_bytes=32768):
+def snapshot_in_window(path,since,until,quality):
+    # Whole-transcript selection avoids subtracting or allocating cumulative
+    # counters across a boundary without a trustworthy baseline.
+    observed=False
+    for x in lines(path,Counter()):
+        t=moment(x.get("timestamp"))
+        if t is None:
+            quality["window_unverifiable_files"]+=1;return False
+        observed=True
+        if (since is not None and t<since) or (until is not None and t>=until):
+            quality["outside_window_files"]+=1;return False
+    if not observed:
+        quality["window_unverifiable_files"]+=1
+    return observed
+
+def analyze(roots,large_bytes=32768,since=None,until=None):
+    if since is not None and until is not None and since>=until:
+        raise ValueError("since must precede until")
     quality=Counter();sessions={}
     seen_files=set()
     for provider,root in roots:
         parser=claude if provider=="claude" else codex
         for path in sorted(Path(root).rglob("*.jsonl")):
             if path.is_symlink() or not path.is_file():continue
+            if (since is not None or until is not None) and not snapshot_in_window(path,since,until,quality):continue
             digest=hashlib.sha256()
             with path.open("rb") as f:
                 for chunk in iter(lambda:f.read(1024*1024),b""):digest.update(chunk)
@@ -279,7 +297,7 @@ def analyze(roots,large_bytes=32768):
         for r in rows:groups[r[fieldname]].append(r)
         for key,group in sorted(groups.items()):
             aggregates.append({"dimension":fieldname,"key":key,"sessions":len(group),"observed_tokens":sum(r["total_tokens"] or 0 for r in group),"unknown_or_partial_sessions":sum(r["total_tokens"] is None or bool(r["quality"].get("excluded_conflicting_messages") or r["quality"].get("ambiguous_session_files") or r["quality"].get("unusable_usage")) for r in group)})
-    return {"schema_version":1,"quality":dict(quality),"thresholds":{"large_output_bytes":large_bytes,"low_cache_fraction":0.25,"context_growth_ratio":1.5},"session_count":len(rows),"sessions":rows,"aggregates":aggregates,"signals":signals,"top_signals":signals[:10],"waste_ratio":None,"phase_gate":"undetermined","notes":["Signal frequency is not wasted token volume.","Claude cache read/write tokens are separate from fresh input. Codex cached input and reasoning output are subsets; do not add them twice.","Mixed model sessions are not split. Ambiguous session files are excluded from usage. Cross-device project aliases are not inferred.","Overlap is temporal only; no claim of duplicate tasks. Output lengths are UTF-8 bytes, not tokens."]}
+    return {"schema_version":1,"window":{"since_inclusive":since,"until_exclusive":until,"selection":"whole_transcripts"},"quality":dict(quality),"thresholds":{"large_output_bytes":large_bytes,"low_cache_fraction":0.25,"context_growth_ratio":1.5},"session_count":len(rows),"sessions":rows,"aggregates":aggregates,"signals":signals,"top_signals":signals[:10],"waste_ratio":None,"phase_gate":"undetermined","notes":["Signal frequency is not wasted token volume.","Claude cache read/write tokens are separate from fresh input. Codex cached input and reasoning output are subsets; do not add them twice.","Mixed model sessions are not split. Ambiguous session files are excluded from usage. Cross-device project aliases are not inferred.","Overlap is temporal only; no claim of duplicate tasks. Output lengths are UTF-8 bytes, not tokens."]}
 
 def write_report(report,destination):
     p=Path(destination);p.mkdir(parents=True,exist_ok=False)
@@ -298,11 +316,17 @@ def main(argv=None):
     p.add_argument("--codex",action="append",default=[])
     p.add_argument("--output",required=True)
     p.add_argument("--large-output-bytes",type=int,default=32768)
+    p.add_argument("--since",help="inclusive timezone-aware ISO timestamp")
+    p.add_argument("--until",help="exclusive timezone-aware ISO timestamp")
     args=p.parse_args(argv)
+    since=moment(args.since) if args.since else None
+    until=moment(args.until) if args.until else None
+    if (args.since and since is None) or (args.until and until is None) or (since is not None and until is not None and since>=until):
+        p.error("valid timezone-aware bounds required; since must precede until")
     roots=[(name,path) for name in ("claude","codex") for path in getattr(args,name)]
     if not roots or any(not Path(path).is_dir() for _,path in roots) or args.large_output_bytes<=0:p.error("valid snapshot directory and positive threshold required")
     try:
-        report=analyze(roots,args.large_output_bytes);write_report(report,args.output)
+        report=analyze(roots,args.large_output_bytes,since,until);write_report(report,args.output)
     except (OSError,ValueError,TypeError) as exc:
         print("Analysis failed: "+type(exc).__name__,file=sys.stderr);return 1
     print(json.dumps({"sessions":report["session_count"],"quality":report["quality"],"phase_gate":report["phase_gate"]}))

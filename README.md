@@ -7,6 +7,8 @@ Local, read-only diagnostics for Claude Code and Codex JSONL snapshot directorie
 
 Use a stable, access-controlled copy of your logs. Supply separate directories via repeatable --claude and --codex options. Use a new output directory. The original records are not modified. Do not publish reports: hashes of known paths or IDs can still be guessed, and timestamps can be sensitive.
 
+Optional scope: `--since 2026-11-10T00:00:00+08:00 --until 2026-12-07T00:00:00+08:00`. The lower bound is inclusive and upper bound exclusive. Only complete transcripts whose observed rows all have timestamps inside the window are selected. Boundary-crossing and unverifiable files are counted separately and excluded, rather than allocating cumulative counters to an unsupported period. This produces a conservative subset, not a complete count of all activity within the period.
+
 ## Interpretation
 
 The reports contain JSON, CSV, and HTML. They describe observable signals, not proven waste or savings. Project and session identifiers are SHA-256 hashes. Raw prompts, commands, paths and tool results are not exported. Model identifiers are filtered to familiar naming patterns.
