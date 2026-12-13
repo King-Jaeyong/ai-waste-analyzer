@@ -57,3 +57,24 @@ class WindowTests(unittest.TestCase):
             with self.subTest(bounds=bounds),contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit) as exc:
                 main(["--output",str(self.root/"out"),"--since",bounds[0],"--until",bounds[1]])
             self.assertEqual(exc.exception.code,2)
+
+    def test_malformed_row_excludes_whole_scoped_transcript(self):
+        self.put("broken.jsonl",[self.row("2026-11-11T00:00:00Z")])
+        with (self.root/"broken.jsonl").open("a",encoding="utf-8") as f:
+            f.write('{"timestamp":\n')
+        r=self.run_report()
+        self.assertEqual(r["session_count"],0)
+        self.assertEqual(r["quality"]["window_unverifiable_files"],1)
+        self.assertEqual(r["quality"]["window_invalid_rows"],1)
+
+    def test_non_object_row_excludes_whole_scoped_transcript(self):
+        self.put("nonobject.jsonl",[self.row("2026-11-11T00:00:00Z"),["unknown timestamp"]])
+        r=self.run_report()
+        self.assertEqual(r["session_count"],0)
+        self.assertEqual(r["quality"]["window_unverifiable_files"],1)
+
+    def test_unscoped_malformed_row_still_reports_partial_coverage(self):
+        self.put("partial.jsonl",[self.row("2026-11-11T00:00:00Z"),42])
+        r=analyze([("claude",self.root)])
+        self.assertEqual(r["session_count"],1)
+        self.assertEqual(r["quality"]["invalid_rows"],1)

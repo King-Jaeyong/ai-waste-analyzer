@@ -238,13 +238,18 @@ def snapshot_in_window(path,since,until,quality):
     # Whole-transcript selection avoids subtracting or allocating cumulative
     # counters across a boundary without a trustworthy baseline.
     observed=False
-    for x in lines(path,Counter()):
+    parse_quality=Counter()
+    for x in lines(path,parse_quality):
         t=moment(x.get("timestamp"))
         if t is None:
             quality["window_unverifiable_files"]+=1;return False
         observed=True
         if (since is not None and t<since) or (until is not None and t>=until):
             quality["outside_window_files"]+=1;return False
+    if parse_quality["invalid_rows"]:
+        quality["window_invalid_rows"]+=parse_quality["invalid_rows"]
+        quality["window_unverifiable_files"]+=1
+        return False
     if not observed:
         quality["window_unverifiable_files"]+=1
     return observed
