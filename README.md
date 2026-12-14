@@ -2,6 +2,21 @@
 
 Local, read-only diagnostics for Claude Code and Codex JSONL snapshot directories. Python 3.10+, standard library only. No AI calls, telemetry, network access, or production log samples.
 
+## Try it with synthetic data
+
+    git clone https://github.com/King-Jaeyong/ai-waste-analyzer.git
+    cd ai-waste-analyzer
+    python analyzer.py --claude examples/promo --large-output-bytes 256 --output demo-report
+
+Python 3.10+; standard library only. Open demo-report/report.html for the report.
+
+This small, entirely fictional fixture uses a **256-byte demo threshold** to show one same-range identical read, one distinct-range continuation, one large text output and one image output. The normal CLI threshold remains 32 KiB. Counts are diagnostic observations, not measured savings.
+
+![Synthetic demo summary: 1 session, 5 calls, separate text and media flags](docs/demo-preview.png)
+
+The preview summarizes real analyzer output from the included synthetic fixture; it is not production usage data or an additional application UI. The image payload is a generated 16x16 test PNG. No personal logs, AI calls, network requests or uploads are involved in running this demo.
+
+
     python -m unittest discover -s tests -v
     python analyzer.py --claude examples --output example-report
 

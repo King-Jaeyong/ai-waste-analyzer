@@ -1,0 +1,24 @@
+{
+  "synthetic": true,
+  "demo_threshold_bytes": 256,
+  "sessions": 1,
+  "calls": 5,
+  "signals": {
+    "large_output": 2,
+    "repeated_read": 1,
+    "large_text_output": 1,
+    "large_media_output": 1,
+    "session_overlap": 0,
+    "repeated_error": 0,
+    "repeated_status": 0,
+    "context_growth": 0,
+    "low_cache_fraction": 0,
+    "sidechain_usage": 0,
+    "repeated_image_read": 0,
+    "recovery_loop": null,
+    "post_completion": null,
+    "scriptable_judgment": null
+  },
+  "distinct_range_reads": 1,
+  "measured_savings_ratio": null
+}
