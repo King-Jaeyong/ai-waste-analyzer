@@ -38,6 +38,7 @@ class Tests(unittest.TestCase):
         self.assertIsNone(self.run_analysis("codex")["sessions"][0]["total_tokens"])
     def test_reads_and_write(self):
         rows=[assistant("a",blocks=[use("1","Read",{"file_path":"example.png"})]),assistant("b",blocks=[use("2","Read",{"file_path":"example.png"})]),assistant("c",blocks=[use("3","Edit",{"file_path":"example.png"})]),assistant("d",blocks=[use("4","Read",{"file_path":"example.png"})])]
+        rows=[rows[0],result("1","same synthetic image"),rows[1],result("2","same synthetic image"),rows[2],rows[3],result("4","same synthetic image")]
         self.put("a.jsonl",rows);r=self.run_analysis()["sessions"][0]["signals"];self.assertEqual(r["repeated_read"],1);self.assertEqual(r["repeated_image_read"],1)
     def test_unknown_mutation(self):
         self.put("a.jsonl",[assistant("a",blocks=[use("1","Read",{"file_path":"x"})]),assistant("b",blocks=[use("2","Bash",{"command":"some command"})]),assistant("c",blocks=[use("3","Read",{"file_path":"x"})])])

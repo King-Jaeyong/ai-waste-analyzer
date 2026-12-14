@@ -11,19 +11,22 @@ import json
 from pathlib import Path
 import re
 import sys
+from diagnostics import known_untimed_metadata, output_facts, read_request, ReadTracker
 
 C_FIELDS=("input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens")
 X_FIELDS=("input_tokens","output_tokens","cached_input_tokens","cache_write_input_tokens","reasoning_output_tokens","total_tokens")
 SIGNALS={
     "session_overlap":"confirmed observation; duplicate work unproven",
-    "repeated_read":"estimated; no logged write between reads in this session",
-    "large_output":"confirmed output size; necessity unknown",
+    "repeated_read":"confirmed same-range/request and identical result; necessity unknown",
+    "large_output":"confirmed serialized output size including media; not tokens",
+    "large_text_output":"confirmed non-media serialized size; necessity unknown",
+    "large_media_output":"large serialized output containing media; necessity unknown",
     "repeated_error":"confirmed matching error output; necessity unknown",
     "repeated_status":"confirmed identical status command; necessity unknown",
     "context_growth":"confirmed observed input growth; waste unknown",
     "low_cache_fraction":"confirmed observed low cache fraction; waste unknown",
     "sidechain_usage":"confirmed usage if identifiable; waste unknown",
-    "repeated_image_read":"estimated; same image path without logged write",
+    "repeated_image_read":"confirmed identical image read request and result; necessity unknown",
     "recovery_loop":"undetermined; needs task identity and external logs",
     "post_completion":"undetermined; needs explicit acceptance criteria",
     "scriptable_judgment":"undetermined; needs task semantics"
@@ -91,6 +94,14 @@ class Call:
     is_status:bool=False
     length:int|None=None
     error:str|None=None
+    requested_span:tuple|None=None
+    returned_span:tuple|None=None
+    read_selector:str|None=None
+    output_hash:str|None=None
+    media_bytes:int=0
+    non_media_bytes:int|None=None
+    image_blocks:int=0
+    line_read:bool=False
 
 def make_call(name,args,cwd):
     name=name if isinstance(name,str) else ""
@@ -108,7 +119,22 @@ def make_call(name,args,cwd):
     cmd=a.get("command",a.get("cmd"))
     is_status=shell_tool and status_command(cmd)
     if is_status:category="status"
-    return Call(category,path_key(cwd,target),h(packed([name,args])),isinstance(target,str) and target.lower().endswith((".png",".jpg",".jpeg",".webp",".gif")),is_status)
+    call=Call(category,path_key(cwd,target),h(packed([name,args])),isinstance(target,str) and target.lower().endswith((".png",".jpg",".jpeg",".webp",".gif")),is_status)
+    if category=="read":
+        call.requested_span,call.read_selector=read_request(name,a)
+        call.line_read=name.lower()=="read"
+    return call
+
+def attach_output(call,raw):
+    facts=output_facts(raw)
+    call.length=facts["serialized_bytes"]
+    call.media_bytes=facts["media_string_bytes"]
+    call.non_media_bytes=facts["non_media_bytes"]
+    call.image_blocks=facts["image_blocks"]
+    call.output_hash=facts["output_hash"]
+    if call.line_read:
+        call.returned_span=facts["line_span"]
+
 
 def lines(path,quality):
     with path.open(encoding="utf-8",errors="replace") as f:
@@ -155,7 +181,7 @@ def claude(path,quality):
             elif b.get("type")=="tool_result":
                 call=pending.get((key,b.get("tool_use_id")))
                 if call:
-                    raw=b.get("content","");call.length=size(raw)
+                    raw=b.get("content","");attach_output(call,raw)
                     if b.get("is_error") is True:call.error=h(packed(raw))
     for (key,mid),v in usage.items():
         if v is not None:sessions[key].usage.append((h(mid),v))
@@ -188,25 +214,28 @@ def codex(path,quality):
             call=make_call(p.get("name"),p.get("arguments",p.get("input")),str(cwd));pending[cid]=call;s.calls.append(call)
         elif typ in ("function_call_output","custom_tool_call_output"):
             call=pending.get(p.get("call_id"))
-            if call:call.length=size(p.get("output",""))
+            if call:attach_output(call,p.get("output",""))
             # Codex tool output has no uniform error flag in the observed schema.
     return [s]
 
 def summarize(s,large_bytes):
-    counts=Counter(); last_read=set(); previous_status=None; previous_error=None
+    counts=Counter(); tracker=ReadTracker(); previous_status=None; previous_error=None
     # Unknown tool schemas make duplicate-read and mutation signals incomplete.
     # Report the coverage gap instead of treating those calls as safe reads.
     s.quality["unclassified_tool_calls"] = sum(c.kind == "other" for c in s.calls)
     s.quality["unknown_mutation_calls"] = sum(c.kind == "unknown_mutation" for c in s.calls)
     for c in s.calls:
-        if c.kind=="read" and c.target:
-            if c.target in last_read:
-                counts["repeated_read"]+=1
-                if c.is_image:counts["repeated_image_read"]+=1
-            last_read.add(c.target)
-        elif c.kind=="write" and c.target:last_read.discard(c.target)
-        elif c.kind not in ("status","search"):last_read.clear()
-        if c.length is not None and c.length>=large_bytes:counts["large_output"]+=1
+        verdict=tracker.observe(c)
+        if verdict:
+            s.quality["read_"+verdict+"_calls"]+=1
+        if verdict=="repeated":
+            counts["repeated_read"]+=1
+            if c.is_image:counts["repeated_image_read"]+=1
+        if c.length is not None and c.length>=large_bytes:
+            counts["large_output"]+=1
+            if c.media_bytes or c.image_blocks:counts["large_media_output"]+=1
+        if c.non_media_bytes is not None and c.non_media_bytes>=large_bytes:
+            counts["large_text_output"]+=1
         if c.is_status and c.fingerprint==previous_status:counts["repeated_status"]+=1
         previous_status=c.fingerprint if c.is_status else None
         if c.error and c.error==previous_error:counts["repeated_error"]+=1
@@ -232,15 +261,23 @@ def summarize(s,large_bytes):
     if fresh is not None and read+fresh>0:
         denom=fresh+read+(write if s.provider=="claude" else 0)
         if read/denom<0.25:counts["low_cache_fraction"]+=1
-    return {"provider":s.provider,"session_hash":s.sid,"project_hash":s.project,"model":next(iter(s.models)) if len(s.models)==1 else "mixed_or_unknown","sidechain":s.sidechain,"start":s.start,"end":s.end,"calls":len(s.calls),"fresh_input":fresh,"output":out,"cache_read":read,"cache_write":write,"reasoning_output_subset":reasoning,"total_tokens":total,"quality":dict(s.quality),"signals":dict(counts)}
+    return {"provider":s.provider,"session_hash":s.sid,"project_hash":s.project,"model":next(iter(s.models)) if len(s.models)==1 else "mixed_or_unknown","sidechain":s.sidechain,"start":s.start,"end":s.end,"calls":len(s.calls),"fresh_input":fresh,"output":out,"cache_read":read,"cache_write":write,"reasoning_output_subset":reasoning,"total_tokens":total,"quality":dict(s.quality),"signals":dict(counts),"output_breakdown":{
+        "serialized_bytes":sum(c.length or 0 for c in s.calls),
+        "media_string_bytes":sum(c.media_bytes for c in s.calls),
+        "non_media_bytes":sum(c.non_media_bytes or 0 for c in s.calls),
+        "image_blocks":sum(c.image_blocks for c in s.calls)}}
 
-def snapshot_in_window(path,since,until,quality):
+def snapshot_in_window(path,since,until,quality,window_mode="strict"):
     # Whole-transcript selection avoids subtracting or allocating cumulative
     # counters across a boundary without a trustworthy baseline.
+    if window_mode not in ("strict","activity"):
+        raise ValueError("Unknown window mode")
     observed=False
     parse_quality=Counter()
     for x in lines(path,parse_quality):
         t=moment(x.get("timestamp"))
+        if t is None and window_mode=="activity" and known_untimed_metadata(x):
+            quality["window_ignored_metadata_rows"]+=1;continue
         if t is None:
             quality["window_unverifiable_files"]+=1;return False
         observed=True
@@ -254,21 +291,33 @@ def snapshot_in_window(path,since,until,quality):
         quality["window_unverifiable_files"]+=1
     return observed
 
-def analyze(roots,large_bytes=32768,since=None,until=None):
+def analyze(roots,large_bytes=32768,since=None,until=None,window_mode="strict"):
     if since is not None and until is not None and since>=until:
         raise ValueError("since must precede until")
-    quality=Counter();sessions={}
+    if window_mode not in ("strict","activity"):
+        raise ValueError("Unknown window mode")
+    quality=Counter();sessions={};selection_audit=[]
     seen_files=set()
     for provider,root in roots:
         parser=claude if provider=="claude" else codex
         for path in sorted(Path(root).rglob("*.jsonl")):
             if path.is_symlink() or not path.is_file():continue
-            if (since is not None or until is not None) and not snapshot_in_window(path,since,until,quality):continue
             digest=hashlib.sha256()
             with path.open("rb") as f:
                 for chunk in iter(lambda:f.read(1024*1024),b""):digest.update(chunk)
             fk=(provider,digest.hexdigest())
-            if fk in seen_files:quality["identical_files_skipped"]+=1;continue
+            audit={"provider":provider,"file_hash":fk[1],"status":"selected"}
+            selection_audit.append(audit)
+            if since is not None or until is not None:
+                file_quality=Counter()
+                accepted=snapshot_in_window(path,since,until,file_quality,window_mode)
+                quality.update(file_quality)
+                audit["ignored_metadata_rows"]=file_quality.get("window_ignored_metadata_rows",0)
+                if not accepted:
+                    audit["status"]="outside_window" if file_quality.get("outside_window_files") else "unverifiable"
+                    continue
+            if fk in seen_files:
+                quality["identical_files_skipped"]+=1;audit["status"]="identical_duplicate";continue
             seen_files.add(fk);quality["files_parsed"]+=1
             for s in parser(path,quality):
                 key=(provider,s.sid)
@@ -281,6 +330,8 @@ def analyze(roots,large_bytes=32768,since=None,until=None):
                 else:sessions[key]=s
     rows=[summarize(s,large_bytes) for s in sessions.values()]
     for key in ("unclassified_tool_calls", "unknown_mutation_calls"):
+        quality[key]=sum(row["quality"].get(key,0) for row in rows)
+    for key in {k for row in rows for k in row["quality"] if k.startswith("read_")}:
         quality[key]=sum(row["quality"].get(key,0) for row in rows)
     grouped=defaultdict(list)
     for row in rows:
@@ -302,7 +353,7 @@ def analyze(roots,large_bytes=32768,since=None,until=None):
         for r in rows:groups[r[fieldname]].append(r)
         for key,group in sorted(groups.items()):
             aggregates.append({"dimension":fieldname,"key":key,"sessions":len(group),"observed_tokens":sum(r["total_tokens"] or 0 for r in group),"unknown_or_partial_sessions":sum(r["total_tokens"] is None or bool(r["quality"].get("excluded_conflicting_messages") or r["quality"].get("ambiguous_session_files") or r["quality"].get("unusable_usage")) for r in group)})
-    return {"schema_version":1,"window":{"since_inclusive":since,"until_exclusive":until,"selection":"whole_transcripts"},"quality":dict(quality),"thresholds":{"large_output_bytes":large_bytes,"low_cache_fraction":0.25,"context_growth_ratio":1.5},"session_count":len(rows),"sessions":rows,"aggregates":aggregates,"signals":signals,"top_signals":signals[:10],"waste_ratio":None,"phase_gate":"undetermined","notes":["Signal frequency is not wasted token volume.","Claude cache read/write tokens are separate from fresh input. Codex cached input and reasoning output are subsets; do not add them twice.","Mixed model sessions are not split. Ambiguous session files are excluded from usage. Cross-device project aliases are not inferred.","Overlap is temporal only; no claim of duplicate tasks. Output lengths are UTF-8 bytes, not tokens."]}
+    return {"schema_version":2,"window":{"since_inclusive":since,"until_exclusive":until,"selection":"whole_transcripts","mode":window_mode},"selection_audit":selection_audit,"quality":dict(quality),"thresholds":{"large_output_bytes":large_bytes,"low_cache_fraction":0.25,"context_growth_ratio":1.5},"session_count":len(rows),"sessions":rows,"aggregates":aggregates,"signals":signals,"top_signals":signals[:10],"waste_ratio":None,"phase_gate":"undetermined","notes":["Signal frequency is not wasted token volume.","Claude cache read/write tokens are separate from fresh input. Codex cached input and reasoning output are subsets; do not add them twice.","Mixed model sessions are not split. Ambiguous session files are excluded from usage. Cross-device project aliases are not inferred.","Overlap is temporal only; no claim of duplicate tasks. Output lengths are serialized UTF-8 bytes, not tokens.", "Large serialized outputs can contain media; large_text_output excludes recognized media strings but includes structural overhead. Never convert image bytes to token cost.", "Strict and activity window modes are different populations. Untimed unknown or activity rows are excluded in both."]}
 
 def write_report(report,destination):
     p=Path(destination);p.mkdir(parents=True,exist_ok=False)
@@ -314,13 +365,15 @@ def write_report(report,destination):
                 writer=csv.DictWriter(f,fieldnames=list(data[0]));writer.writeheader()
                 for row in data:writer.writerow({k:packed(v) if isinstance(v,(dict,list)) else v for k,v in row.items()})
     rows="".join("<tr><td>"+html.escape(r["type"])+"</td><td>"+html.escape(str(r["count"]))+"</td><td>"+html.escape(r["classification"])+"</td></tr>" for r in report["signals"])
-    (p/"report.html").write_text('<!doctype html><meta charset="utf-8"><title>AI Waste Analyzer</title><h1>Offline diagnostic signals</h1><p>Waste ratio: undetermined. Signal counts are not token savings.</p><table><thead><tr><th>Signal</th><th>Count</th><th>Interpretation</th></tr></thead><tbody>'+rows+'</tbody></table>',encoding="utf-8")
+    (p/"report.html").write_text('<!doctype html><meta charset="utf-8"><title>AI Waste Analyzer</title><h1>Offline diagnostic signals</h1><p>Window mode: ' + html.escape(report['window']['mode']) + '; selected sessions: ' + str(report['session_count']) + '.</p><p>Waste ratio: undetermined. Signal counts are not token savings.</p><p>large_output includes serialized media. large_text_output measures non-media serialization, including structural overhead. Media and text flags may overlap.</p><table><thead><tr><th>Signal</th><th>Count</th><th>Interpretation</th></tr></thead><tbody>'+rows+'</tbody></table>',encoding="utf-8")
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--claude",action="append",default=[])
     p.add_argument("--codex",action="append",default=[])
     p.add_argument("--output",required=True)
     p.add_argument("--large-output-bytes",type=int,default=32768)
+    p.add_argument("--window-mode",choices=("strict","activity"),default="strict",
+        help="strict requires timestamps on every row; activity exempts only known untimed metadata")
     p.add_argument("--since",help="inclusive timezone-aware ISO timestamp")
     p.add_argument("--until",help="exclusive timezone-aware ISO timestamp")
     args=p.parse_args(argv)
@@ -331,7 +384,7 @@ def main(argv=None):
     roots=[(name,path) for name in ("claude","codex") for path in getattr(args,name)]
     if not roots or any(not Path(path).is_dir() for _,path in roots) or args.large_output_bytes<=0:p.error("valid snapshot directory and positive threshold required")
     try:
-        report=analyze(roots,args.large_output_bytes,since,until);write_report(report,args.output)
+        report=analyze(roots,args.large_output_bytes,since,until,args.window_mode);write_report(report,args.output)
     except (OSError,ValueError,TypeError) as exc:
         print("Analysis failed: "+type(exc).__name__,file=sys.stderr);return 1
     print(json.dumps({"sessions":report["session_count"],"quality":report["quality"],"phase_gate":report["phase_gate"]}))
