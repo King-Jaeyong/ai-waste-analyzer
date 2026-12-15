@@ -98,7 +98,7 @@ class ReviewExportTests(unittest.TestCase):
         saved=json.loads((out/"report.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["sessions"][0]["total_tokens"],row["total_tokens"])
         self.assertIsNone(saved["waste_ratio"])
-        self.assertEqual(saved["schema_version"],3)
+        self.assertEqual(saved["schema_version"],4)
     def test_empty_review_list_still_writes_csv(self):
         r=self.report([assistant()]);out=self.root/"out";write_report(r,out)
         self.assertTrue((out/"review_evidence.csv").is_file())

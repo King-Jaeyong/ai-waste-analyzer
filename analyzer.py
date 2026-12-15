@@ -13,6 +13,7 @@ import re
 import sys
 from diagnostics import known_untimed_metadata, output_facts, read_request, ReadTracker
 from evidence import review_record
+from review import apply_reviews, decision_document, parse_review_document, ReviewValidationError
 
 C_FIELDS=("input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens")
 X_FIELDS=("input_tokens","output_tokens","cached_input_tokens","cache_write_input_tokens","reasoning_output_tokens","total_tokens")
@@ -368,11 +369,12 @@ def analyze(roots,large_bytes=32768,since=None,until=None,window_mode="strict"):
         for r in rows:groups[r[fieldname]].append(r)
         for key,group in sorted(groups.items()):
             aggregates.append({"dimension":fieldname,"key":key,"sessions":len(group),"observed_tokens":sum(r["total_tokens"] or 0 for r in group),"unknown_or_partial_sessions":sum(r["total_tokens"] is None or bool(r["quality"].get("excluded_conflicting_messages") or r["quality"].get("ambiguous_session_files") or r["quality"].get("unusable_usage")) for r in group)})
-    return {"schema_version":3,"review_evidence":review_evidence,"window":{"since_inclusive":since,"until_exclusive":until,"selection":"whole_transcripts","mode":window_mode},"selection_audit":selection_audit,"quality":dict(quality),"thresholds":{"large_output_bytes":large_bytes,"low_cache_fraction":0.25,"context_growth_ratio":1.5},"session_count":len(rows),"sessions":rows,"aggregates":aggregates,"signals":signals,"top_signals":signals[:10],"waste_ratio":None,"phase_gate":"undetermined","notes":["Signal frequency is not wasted token volume.","Claude cache read/write tokens are separate from fresh input. Codex cached input and reasoning output are subsets; do not add them twice.","Mixed model sessions are not split. Ambiguous session files are excluded from usage. Cross-device project aliases are not inferred.","Overlap is temporal only; no claim of duplicate tasks. Output lengths are serialized UTF-8 bytes, not tokens.", "Large serialized outputs can contain media; large_text_output excludes recognized media strings but includes structural overhead. Never convert image bytes to token cost.", "Strict and activity window modes are different populations. Untimed unknown or activity rows are excluded in both."]}
+    return apply_reviews({"schema_version":4,"review_evidence":review_evidence,"window":{"since_inclusive":since,"until_exclusive":until,"selection":"whole_transcripts","mode":window_mode},"selection_audit":selection_audit,"quality":dict(quality),"thresholds":{"large_output_bytes":large_bytes,"low_cache_fraction":0.25,"context_growth_ratio":1.5},"session_count":len(rows),"sessions":rows,"aggregates":aggregates,"signals":signals,"top_signals":signals[:10],"waste_ratio":None,"phase_gate":"undetermined","notes":["Signal frequency is not wasted token volume.","Claude cache read/write tokens are separate from fresh input. Codex cached input and reasoning output are subsets; do not add them twice.","Mixed model sessions are not split. Ambiguous session files are excluded from usage. Cross-device project aliases are not inferred.","Overlap is temporal only; no claim of duplicate tasks. Output lengths are serialized UTF-8 bytes, not tokens.", "Large serialized outputs can contain media; large_text_output excludes recognized media strings but includes structural overhead. Never convert image bytes to token cost.", "Strict and activity window modes are different populations. Untimed unknown or activity rows are excluded in both."]})
 
 def write_report(report,destination):
     p=Path(destination);p.mkdir(parents=True,exist_ok=False)
     (p/"report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+    (p/"review_decisions.json").write_text(json.dumps(decision_document(report),indent=2),encoding="utf-8")
     for filename,key in [("sessions.csv","sessions"),("signals.csv","signals"),("aggregates.csv","aggregates"),("review_evidence.csv","review_evidence")]:
         data=report[key]
         with (p/filename).open("w",encoding="utf-8",newline="") as f:
@@ -380,15 +382,18 @@ def write_report(report,destination):
                 writer=csv.DictWriter(f,fieldnames=list(data[0]));writer.writeheader()
                 for row in data:writer.writerow({k:packed(v) if isinstance(v,(dict,list)) else v for k,v in row.items()})
     rows="".join("<tr><td>"+html.escape(r["type"])+"</td><td>"+html.escape(str(r["count"]))+"</td><td>"+html.escape(r["classification"])+"</td></tr>" for r in report["signals"])
-    evidence_rows="".join("<tr><td>"+html.escape(r["evidence_id"])+"</td><td>"+html.escape(r["provider"]+" / "+r["session_hash"][:12])+"</td><td>"+str(r["call_index"])+"</td><td>"+html.escape(", ".join(r["signals"]))+"</td><td>"+html.escape(str(r["non_media_bytes"]))+"</td><td>"+html.escape(str(r["same_request_as_previous"]))+"</td><td>"+html.escape(r["review_hint"])+"</td></tr>" for r in report.get("review_evidence",[]))
-    evidence_html='<h2>Review evidence</h2><p>Call indexes are zero-based. Necessity and savings remain undetermined. These records omit raw commands, prompts, original paths and results. Matching error output can come from changed requests.</p><table><thead><tr><th>Case</th><th>Provider / session hash</th><th>Call</th><th>Signals</th><th>Non-media bytes</th><th>Same error request</th><th>Review hint</th></tr></thead><tbody>'+evidence_rows+'</tbody></table>'
-    (p/"report.html").write_text('<!doctype html><meta charset="utf-8"><title>AI Waste Analyzer</title><h1>Offline diagnostic signals</h1><p>Window mode: ' + html.escape(report['window']['mode']) + '; selected sessions: ' + str(report['session_count']) + '.</p><p>Waste ratio: undetermined. Signal counts are not token savings.</p><p>large_output includes serialized media. large_text_output measures non-media serialization, including structural overhead. Media and text flags may overlap.</p><table><thead><tr><th>Signal</th><th>Count</th><th>Interpretation</th></tr></thead><tbody>'+rows+'</tbody></table>'+evidence_html,encoding="utf-8")
+    evidence_rows="".join("<tr><td>"+html.escape(r["evidence_id"])+"</td><td>"+html.escape(r["provider"]+" / "+r["session_hash"][:12])+"</td><td>"+str(r["call_index"])+"</td><td>"+html.escape(", ".join(r["signals"]))+"</td><td>"+html.escape(str(r["non_media_bytes"]))+"</td><td>"+html.escape(str(r["same_request_as_previous"]))+"</td><td>"+html.escape(r["review_hint"])+"</td><td>"+str(r["reviewed"])+"</td><td>"+html.escape(r["review_status"])+"</td><td>"+html.escape(r["review_reason_code"])+"</td></tr>" for r in report.get("review_evidence",[]))
+    review_summary=report["review_summary"]
+    review_html='<h2>Review status</h2><p>Reviewed: '+str(review_summary["reviewed"])+' / '+str(review_summary["total_cases"])+'. Unreviewed: '+str(review_summary["unreviewed"])+'. Normal: '+str(review_summary["normal"])+'. Improvement candidates: '+str(review_summary["improvement_candidate"])+'. Undetermined: '+str(review_summary["undetermined"])+'. These are reviewer labels, not measured waste or savings.</p>'
+    evidence_html='<h2>Review evidence</h2><p>Call indexes are zero-based. Necessity and savings remain undetermined. These records omit raw commands, prompts, original paths and results. Matching error output can come from changed requests.</p><table><thead><tr><th>Case</th><th>Provider / session hash</th><th>Call</th><th>Signals</th><th>Non-media bytes</th><th>Same error request</th><th>Review hint</th><th>Reviewed</th><th>Status</th><th>Reason code</th></tr></thead><tbody>'+evidence_rows+'</tbody></table>'
+    (p/"report.html").write_text('<!doctype html><meta charset="utf-8"><title>AI Waste Analyzer</title><h1>Offline diagnostic signals</h1><p>Window mode: ' + html.escape(report['window']['mode']) + '; selected sessions: ' + str(report['session_count']) + '.</p><p>Waste ratio: undetermined. Signal counts are not token savings.</p><p>large_output includes serialized media. large_text_output measures non-media serialization, including structural overhead. Media and text flags may overlap.</p><table><thead><tr><th>Signal</th><th>Count</th><th>Interpretation</th></tr></thead><tbody>'+rows+'</tbody></table>'+review_html+evidence_html,encoding="utf-8")
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--claude",action="append",default=[])
     p.add_argument("--codex",action="append",default=[])
     p.add_argument("--output",required=True)
     p.add_argument("--large-output-bytes",type=int,default=32768)
+    p.add_argument("--review-decisions",help="validated local JSON decisions for this exact analysis")
     p.add_argument("--window-mode",choices=("strict","activity"),default="strict",
         help="strict requires timestamps on every row; activity exempts only known untimed metadata")
     p.add_argument("--since",help="inclusive timezone-aware ISO timestamp")
@@ -401,7 +406,13 @@ def main(argv=None):
     roots=[(name,path) for name in ("claude","codex") for path in getattr(args,name)]
     if not roots or any(not Path(path).is_dir() for _,path in roots) or args.large_output_bytes<=0:p.error("valid snapshot directory and positive threshold required")
     try:
-        report=analyze(roots,args.large_output_bytes,since,until,args.window_mode);write_report(report,args.output)
+        report=analyze(roots,args.large_output_bytes,since,until,args.window_mode)
+        if args.review_decisions:
+            document=parse_review_document(Path(args.review_decisions).read_text(encoding="utf-8-sig"))
+            report=apply_reviews(report,document)
+        write_report(report,args.output)
+    except ReviewValidationError as exc:
+        print("Review decisions rejected: "+str(exc),file=sys.stderr);return 1
     except (OSError,ValueError,TypeError) as exc:
         print("Analysis failed: "+type(exc).__name__,file=sys.stderr);return 1
     print(json.dumps({"sessions":report["session_count"],"quality":report["quality"],"phase_gate":report["phase_gate"]}))
