@@ -67,7 +67,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(main(["--claude",str(self.root),"--output",str(out),"--since","2026-11-10T00:00:00Z","--until","2026-12-07T00:00:00Z","--window-mode","activity"]),0)
         r=json.loads((out/"report.json").read_text(encoding="utf-8"))
         self.assertEqual(r["window"]["mode"],"activity")
-        self.assertEqual(r["schema_version"],2)
+        self.assertEqual(r["schema_version"],3)
 
     def test_image_payload_is_not_large_text(self):
         raw=[{"type":"image","mimeType":"image/png","data":"A"*40000}]

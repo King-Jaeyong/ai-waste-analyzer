@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sys
 from diagnostics import known_untimed_metadata, output_facts, read_request, ReadTracker
+from evidence import review_record
 
 C_FIELDS=("input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens")
 X_FIELDS=("input_tokens","output_tokens","cached_input_tokens","cache_write_input_tokens","reasoning_output_tokens","total_tokens")
@@ -21,7 +22,7 @@ SIGNALS={
     "large_output":"confirmed serialized output size including media; not tokens",
     "large_text_output":"confirmed non-media serialized size; necessity unknown",
     "large_media_output":"large serialized output containing media; necessity unknown",
-    "repeated_error":"confirmed matching error output; necessity unknown",
+    "repeated_error":"confirmed matching consecutive error output; requests may differ; necessity unknown",
     "repeated_status":"confirmed identical status command; necessity unknown",
     "context_growth":"confirmed observed input growth; waste unknown",
     "low_cache_fraction":"confirmed observed low cache fraction; waste unknown",
@@ -218,28 +219,41 @@ def codex(path,quality):
             # Codex tool output has no uniform error flag in the observed schema.
     return [s]
 
-def summarize(s,large_bytes):
-    counts=Counter(); tracker=ReadTracker(); previous_status=None; previous_error=None
+def summarize(s,large_bytes,evidence=None):
+    counts=Counter(); tracker=ReadTracker(); previous_status=None; previous_error=None; previous_call=None
     # Unknown tool schemas make duplicate-read and mutation signals incomplete.
     # Report the coverage gap instead of treating those calls as safe reads.
     s.quality["unclassified_tool_calls"] = sum(c.kind == "other" for c in s.calls)
     s.quality["unknown_mutation_calls"] = sum(c.kind == "unknown_mutation" for c in s.calls)
-    for c in s.calls:
+    # Summarization can be called repeatedly without accumulating derived counts.
+    for key in list(s.quality):
+        if key.startswith(('read_','repeated_error_')):del s.quality[key]
+    for call_index,c in enumerate(s.calls):
+        flags=[]
         verdict=tracker.observe(c)
         if verdict:
             s.quality["read_"+verdict+"_calls"]+=1
         if verdict=="repeated":
+            flags.append("repeated_read")
             counts["repeated_read"]+=1
             if c.is_image:counts["repeated_image_read"]+=1
         if c.length is not None and c.length>=large_bytes:
             counts["large_output"]+=1
             if c.media_bytes or c.image_blocks:counts["large_media_output"]+=1
         if c.non_media_bytes is not None and c.non_media_bytes>=large_bytes:
+            flags.append("large_text_output")
             counts["large_text_output"]+=1
         if c.is_status and c.fingerprint==previous_status:counts["repeated_status"]+=1
         previous_status=c.fingerprint if c.is_status else None
-        if c.error and c.error==previous_error:counts["repeated_error"]+=1
+        if c.error and c.error==previous_error:
+            flags.append("repeated_error")
+            counts["repeated_error"]+=1
+            relation="same_request" if previous_call and c.fingerprint==previous_call.fingerprint else "changed_request"
+            s.quality["repeated_error_"+relation+"_pairs"]+=1
+        if flags and evidence is not None:
+            evidence.append(review_record(s,call_index,c,flags,previous_call))
         previous_error=c.error
+        previous_call=c
     if s.provider=="claude":
         v=[row for _,row in s.usage]
         sums=[sum(row[i] for row in v) for i in range(4)]
@@ -328,10 +342,11 @@ def analyze(roots,large_bytes=32768,since=None,until=None,window_mode="strict"):
                     existing.usage.clear();existing.calls.clear()
                     existing.quality["counter_reset"]+=int(provider=="codex")
                 else:sessions[key]=s
-    rows=[summarize(s,large_bytes) for s in sessions.values()]
+    review_evidence=[]
+    rows=[summarize(s,large_bytes,review_evidence) for s in sessions.values()]
     for key in ("unclassified_tool_calls", "unknown_mutation_calls"):
         quality[key]=sum(row["quality"].get(key,0) for row in rows)
-    for key in {k for row in rows for k in row["quality"] if k.startswith("read_")}:
+    for key in {k for row in rows for k in row["quality"] if k.startswith(("read_","repeated_error_"))}:
         quality[key]=sum(row["quality"].get(key,0) for row in rows)
     grouped=defaultdict(list)
     for row in rows:
@@ -353,19 +368,21 @@ def analyze(roots,large_bytes=32768,since=None,until=None,window_mode="strict"):
         for r in rows:groups[r[fieldname]].append(r)
         for key,group in sorted(groups.items()):
             aggregates.append({"dimension":fieldname,"key":key,"sessions":len(group),"observed_tokens":sum(r["total_tokens"] or 0 for r in group),"unknown_or_partial_sessions":sum(r["total_tokens"] is None or bool(r["quality"].get("excluded_conflicting_messages") or r["quality"].get("ambiguous_session_files") or r["quality"].get("unusable_usage")) for r in group)})
-    return {"schema_version":2,"window":{"since_inclusive":since,"until_exclusive":until,"selection":"whole_transcripts","mode":window_mode},"selection_audit":selection_audit,"quality":dict(quality),"thresholds":{"large_output_bytes":large_bytes,"low_cache_fraction":0.25,"context_growth_ratio":1.5},"session_count":len(rows),"sessions":rows,"aggregates":aggregates,"signals":signals,"top_signals":signals[:10],"waste_ratio":None,"phase_gate":"undetermined","notes":["Signal frequency is not wasted token volume.","Claude cache read/write tokens are separate from fresh input. Codex cached input and reasoning output are subsets; do not add them twice.","Mixed model sessions are not split. Ambiguous session files are excluded from usage. Cross-device project aliases are not inferred.","Overlap is temporal only; no claim of duplicate tasks. Output lengths are serialized UTF-8 bytes, not tokens.", "Large serialized outputs can contain media; large_text_output excludes recognized media strings but includes structural overhead. Never convert image bytes to token cost.", "Strict and activity window modes are different populations. Untimed unknown or activity rows are excluded in both."]}
+    return {"schema_version":3,"review_evidence":review_evidence,"window":{"since_inclusive":since,"until_exclusive":until,"selection":"whole_transcripts","mode":window_mode},"selection_audit":selection_audit,"quality":dict(quality),"thresholds":{"large_output_bytes":large_bytes,"low_cache_fraction":0.25,"context_growth_ratio":1.5},"session_count":len(rows),"sessions":rows,"aggregates":aggregates,"signals":signals,"top_signals":signals[:10],"waste_ratio":None,"phase_gate":"undetermined","notes":["Signal frequency is not wasted token volume.","Claude cache read/write tokens are separate from fresh input. Codex cached input and reasoning output are subsets; do not add them twice.","Mixed model sessions are not split. Ambiguous session files are excluded from usage. Cross-device project aliases are not inferred.","Overlap is temporal only; no claim of duplicate tasks. Output lengths are serialized UTF-8 bytes, not tokens.", "Large serialized outputs can contain media; large_text_output excludes recognized media strings but includes structural overhead. Never convert image bytes to token cost.", "Strict and activity window modes are different populations. Untimed unknown or activity rows are excluded in both."]}
 
 def write_report(report,destination):
     p=Path(destination);p.mkdir(parents=True,exist_ok=False)
     (p/"report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
-    for filename,key in [("sessions.csv","sessions"),("signals.csv","signals"),("aggregates.csv","aggregates")]:
+    for filename,key in [("sessions.csv","sessions"),("signals.csv","signals"),("aggregates.csv","aggregates"),("review_evidence.csv","review_evidence")]:
         data=report[key]
         with (p/filename).open("w",encoding="utf-8",newline="") as f:
             if data:
                 writer=csv.DictWriter(f,fieldnames=list(data[0]));writer.writeheader()
                 for row in data:writer.writerow({k:packed(v) if isinstance(v,(dict,list)) else v for k,v in row.items()})
     rows="".join("<tr><td>"+html.escape(r["type"])+"</td><td>"+html.escape(str(r["count"]))+"</td><td>"+html.escape(r["classification"])+"</td></tr>" for r in report["signals"])
-    (p/"report.html").write_text('<!doctype html><meta charset="utf-8"><title>AI Waste Analyzer</title><h1>Offline diagnostic signals</h1><p>Window mode: ' + html.escape(report['window']['mode']) + '; selected sessions: ' + str(report['session_count']) + '.</p><p>Waste ratio: undetermined. Signal counts are not token savings.</p><p>large_output includes serialized media. large_text_output measures non-media serialization, including structural overhead. Media and text flags may overlap.</p><table><thead><tr><th>Signal</th><th>Count</th><th>Interpretation</th></tr></thead><tbody>'+rows+'</tbody></table>',encoding="utf-8")
+    evidence_rows="".join("<tr><td>"+html.escape(r["evidence_id"])+"</td><td>"+html.escape(r["provider"]+" / "+r["session_hash"][:12])+"</td><td>"+str(r["call_index"])+"</td><td>"+html.escape(", ".join(r["signals"]))+"</td><td>"+html.escape(str(r["non_media_bytes"]))+"</td><td>"+html.escape(str(r["same_request_as_previous"]))+"</td><td>"+html.escape(r["review_hint"])+"</td></tr>" for r in report.get("review_evidence",[]))
+    evidence_html='<h2>Review evidence</h2><p>Call indexes are zero-based. Necessity and savings remain undetermined. These records omit raw commands, prompts, original paths and results. Matching error output can come from changed requests.</p><table><thead><tr><th>Case</th><th>Provider / session hash</th><th>Call</th><th>Signals</th><th>Non-media bytes</th><th>Same error request</th><th>Review hint</th></tr></thead><tbody>'+evidence_rows+'</tbody></table>'
+    (p/"report.html").write_text('<!doctype html><meta charset="utf-8"><title>AI Waste Analyzer</title><h1>Offline diagnostic signals</h1><p>Window mode: ' + html.escape(report['window']['mode']) + '; selected sessions: ' + str(report['session_count']) + '.</p><p>Waste ratio: undetermined. Signal counts are not token savings.</p><p>large_output includes serialized media. large_text_output measures non-media serialization, including structural overhead. Media and text flags may overlap.</p><table><thead><tr><th>Signal</th><th>Count</th><th>Interpretation</th></tr></thead><tbody>'+rows+'</tbody></table>'+evidence_html,encoding="utf-8")
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--claude",action="append",default=[])

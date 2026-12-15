@@ -37,7 +37,7 @@ Repeated reads (conservative invalidation), large outputs, repeated explicit err
 Synthetic examples only. Log formats can change; verify coverage and counter semantics before trusting totals. MIT.
 
 
-## Diagnostic evidence (report schema 2)
+## Diagnostic evidence (report schema 3)
 
 The default `--window-mode strict` still requires a valid timestamp on every row when a date window is supplied. Use `--window-mode activity` explicitly to exempt only recognized untimed Claude metadata with known required keys and no unexpected keys. Untimed activity, unknown metadata, malformed rows and boundary-crossing files remain excluded. The report records the mode and a per-file `selection_audit` using content hashes. These modes select different populations; do not merge their results or present the activity mode as a complete account total.
 
@@ -48,3 +48,12 @@ Output metrics are serialized UTF-8 bytes, not model tokens. `large_output` reta
 `repeated_read` now needs identical output and the same observed/requested range or the same unverifiable-range request. Native Read line ranges use returned numbered lines when available, then explicit offset/limit. Disjoint ranges and a one-line boundary continuation are quality diagnostics rather than repeat signals. Different page selectors, missing results, changed output, failed reads and unknown tool mutations do not establish redundant successful reads. Offset units for generic read_file tools are not assumed. Repeated images likewise require identical results and selectors. Signals remain observations, not proof that a call was unnecessary.
 
 The session CSV/JSON adds `output_breakdown` (serialized bytes, media-string bytes, non-media bytes and image-block count); quality includes range-read diagnostics. No raw output, image data, command, original path or prompt is exported. Content hashes can still be sensitive and are not anonymization.
+
+
+### Review evidence
+
+JSON/HTML reports now include a review_evidence list, also exported as review_evidence.csv. Each row identifies a selected call by a hashed session ID and zero-based call index. It includes signal names, structural byte counts, read ranges when known, and a fixed review hint. It does not include raw commands, prompts, tool names, original paths, results or image payloads.
+
+The list focuses on large non-media results, identical repeated reads and matching consecutive errors. Image-only output flags remain in the summary without flooding the review list. A single call can have several flags in one evidence row. Matching consecutive errors record whether the requests were identical or changed; changed requests must not be interpreted as blind retries. Both remain observations whose necessity is undetermined. Quality counters separately show same-request and changed-request error pairs.
+
+The new evidence CSV and schema version 3 require consumers to accept the additional fields. Hashed identifiers can still be sensitive; keep reports private. No savings percentage or wasted-token estimate is produced.
