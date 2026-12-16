@@ -3,3 +3,7 @@ __pycache__/
 .env*
 .venv/
 example-report/
+build/
+dist/
+*.egg-info/
+demo-report/
