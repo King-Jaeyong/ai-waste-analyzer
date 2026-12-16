@@ -16,6 +16,7 @@ Repository = "https://github.com/King-Jaeyong/ai-waste-analyzer"
 
 [project.scripts]
 ai-waste-analyzer = "ai_waste_analyzer.analyzer:main"
+agentops = "ai_waste_analyzer.agentops:main"
 
 [tool.setuptools]
 packages = ["ai_waste_analyzer"]

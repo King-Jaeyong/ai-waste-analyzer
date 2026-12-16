@@ -11,7 +11,7 @@ python -m pip install .
 ai-waste-analyzer --demo --output demo-report
 ```
 
-If you have the release wheel, install it with `python -m pip install --no-index --no-deps ai_waste_analyzer-0.1.0-py3-none-any.whl`. You can also run `python -m ai_waste_analyzer` after installation or `python analyzer.py` directly from the source checkout.
+If you have the release wheel, install it with `python -m pip install --no-index --no-deps ai_waste_analyzer-1.0.0-py3-none-any.whl`. You can also run `python -m ai_waste_analyzer` after installation or `python analyzer.py` directly from the source checkout.
 
 Open `demo-report/report.html`. The bundled fictional transcript uses a 256-byte threshold and illustrates an identical read, a range continuation, a large text output and an image output. The default threshold for real snapshots is 32 KiB.
 
@@ -46,6 +46,56 @@ Edit the generated `review_decisions.json` locally. Set `reviewed` to `true` and
 | `undetermined` | `insufficient_context`, `changed_error_request`, `incomplete_log` |
 
 The two retry reasons require the matching relationship between requests. Review files use schema version 1 and accept fixed fields only.
+
+## AgentOps Guard 1.0
+
+AgentOps Guard combines three modules in one installation. The existing
+`ai-waste-analyzer` command and `python analyzer.py` still work.
+
+| Module | Command | Purpose |
+| --- | --- | --- |
+| AI Waste Analyzer | `agentops analyze` | Inspect a completed Claude Code or Codex snapshot |
+| Execution Guard | `agentops run` | Coordinate foreground jobs, prevent duplicate completion and stop bounded retries |
+| Smart Execution Planner | `agentops plan` | Choose a local execution route and scope for a declared task type |
+
+Generate a plan and run the built-in Git status check:
+
+```sh
+agentops plan status-check --task weekly-status --output status-plan.json
+agentops run --plan status-plan.json
+```
+
+A file-edit plan can specify a page. A code-change plan can identify the files
+to start with. These scopes guide the person or agent doing the work.
+
+```sh
+agentops plan file-edit --task pdf-cover --path report.pdf --page 1
+agentops plan code-change --task parser-fix --path parser.py
+```
+
+Generate a runnable analysis plan for stable snapshot copies inside the workspace:
+
+```sh
+agentops plan log-analysis --task review-dec16 --provider claude --path snapshots/claude --report local-report --output review-plan.json
+agentops run --plan review-plan.json
+```
+
+Use `agentops run --task build --expect-file output.txt -- python build.py` to
+guard your own foreground command. CLI options go before `--`. Completion
+requires exit code 0 and, when requested, a file created or updated by that
+attempt. Use a unique task ID per unit of work. Use `--rerun` to deliberately
+repeat a completed task. Retries default to zero. `--retries 1` or
+`--retries 2` is appropriate only for commands safe to repeat. Two consecutive
+failures with the same exit code and completion state halt retries.
+
+Use the same workspace and state directory for all clients coordinating the
+same job. Locks cover AgentOps clients on one host using a local filesystem.
+State defaults to `~/.agentops-guard` and records task IDs, status, attempts and
+exit codes, so keep that directory private. Workspaces on different hosts
+require separate coordination. The guard relies on foreground commands and
+lets you control the executable and its permissions. If a run is interrupted,
+verify the process and its children have stopped, then run
+`agentops recover --task build --confirm-stopped` from the same workspace.
 
 ## Development
 

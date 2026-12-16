@@ -31,3 +31,9 @@ jobs:
           & "$bin/ai-waste-analyzer" --demo --output demo-report
           & "$bin/python" -m ai_waste_analyzer --demo --output module-report
           & "$bin/python" -c 'import json; from pathlib import Path; a = json.loads(Path("demo-report/report.json").read_bytes()); b = json.loads(Path("module-report/report.json").read_bytes()); assert a == b'
+          & "$bin/agentops" --version
+          New-Item -ItemType Directory -Path snapshots | Out-Null
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE examples/promo/synthetic.jsonl) snapshots/
+          & "$bin/agentops" plan log-analysis --task smoke --provider claude --path snapshots --report guarded-report --output smoke-plan.json
+          & "$bin/agentops" run --state-dir state --plan smoke-plan.json
+          & "$bin/python" -c 'import json; from pathlib import Path; assert json.loads(Path("guarded-report/report.json").read_bytes())["session_count"] == 1'
