@@ -1,6 +1,12 @@
-# AI Waste Analyzer
+# AgentOps Guard · AI Waste Analyzer
 
-AI Waste Analyzer reads local Claude Code and Codex JSONL snapshots and produces JSON, CSV and HTML reports. It flags patterns worth reviewing, including identical reads, large tool outputs and repeated errors. It runs offline with Python 3.10+ and has no runtime dependencies.
+Find repeated reads, repeated tool errors, and oversized outputs in Claude Code and Codex logs. AgentOps Guard runs offline and also helps prevent duplicate local jobs through workspace locks and bounded retries.
+
+[Download the latest release](https://github.com/King-Jaeyong/ai-waste-analyzer/releases/latest) · [See the synthetic demo data](docs/synthetic-demo-summary.json)
+
+![Synthetic demo report showing one repeated read and separate text and media output flags](docs/demo-preview.png)
+
+The demo reviews **5 tool calls in 1 synthetic session**. It flags **1 identical repeat read**, **1 large text output**, and **1 large media output**. A read that continued into a different range is tracked separately. Reports are available in HTML, JSON, and CSV. The analyzer measures diagnostic signals. Actual token savings remain unmeasured.
 
 ## Install and try
 
@@ -14,8 +20,6 @@ ai-waste-analyzer --demo --output demo-report
 If you have the release wheel, install it with `python -m pip install --no-index --no-deps ai_waste_analyzer-1.0.0-py3-none-any.whl`. You can also run `python -m ai_waste_analyzer` after installation or `python analyzer.py` directly from the source checkout.
 
 Open `demo-report/report.html`. The bundled fictional transcript uses a 256-byte threshold and illustrates an identical read, a range continuation, a large text output and an image output. The default threshold for real snapshots is 32 KiB.
-
-![Synthetic demo report summary](docs/demo-preview.png)
 
 ## Analyze a snapshot
 
