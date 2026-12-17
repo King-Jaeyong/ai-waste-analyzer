@@ -1,0 +1,4 @@
+{
+  "schema_version": 1,
+  "tasks": {"readme-review": {"prompt_file": ".agentops/readme-review.md"}}
+}

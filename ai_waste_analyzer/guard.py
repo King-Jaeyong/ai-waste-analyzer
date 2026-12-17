@@ -82,7 +82,8 @@ def workspace_file(workspace, name):
     return path
 
 
-def run_job(state_root, workspace, task, command, retries=0, rerun=False, expect_file=None):
+def run_job(state_root, workspace, task, command, retries=0, rerun=False,
+            expect_file=None, *, stdin_payload=None):
     if not task or len(task) > 200 or not command or retries not in range(3):
         raise GuardError("a task ID, a foreground command and 0–2 retries are required")
     root = Path(workspace).resolve(strict=True)
@@ -101,7 +102,7 @@ def run_job(state_root, workspace, task, command, retries=0, rerun=False, expect
             initial_revision = file_revision(output)
             record(database, task, "running", attempt)
             try:
-                result = subprocess.run(command, cwd=root, check=False)
+                result = subprocess.run(command, cwd=root, check=False, input=stdin_payload)
             except OSError as exc:
                 record(database, task, "failed", attempt)
                 raise GuardError(f"command could not start ({type(exc).__name__})") from exc

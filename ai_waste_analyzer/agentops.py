@@ -8,6 +8,7 @@ import sys
 
 from . import __version__
 from . import analyzer
+from .agent import PROVIDER_ARGS, load_task, provider_command
 from .guard import GuardError, recover_job, run_job
 from .planner import TASK_TYPES, make_plan, validate_plan
 
@@ -43,6 +44,14 @@ def main(argv=None):
     run.add_argument("--rerun", action="store_true")
     run.add_argument("--expect-file", help="new or updated file, relative to the workspace")
     run.add_argument("command", nargs=argparse.REMAINDER)
+    agent = subparsers.add_parser("agent", help="run a registered read-only Claude Code or Codex task")
+    agent.add_argument("name")
+    agent.add_argument("--provider", choices=tuple(PROVIDER_ARGS), required=True)
+    agent.add_argument("--workspace", type=Path, default=Path.cwd())
+    agent.add_argument("--state-dir", type=Path, default=Path.home() / ".agentops-guard")
+    agent.add_argument("--executable", type=Path, help="absolute path to the provider executable")
+    agent.add_argument("--dry-run", action="store_true", help="show the job ID and command without running it")
+    agent.add_argument("--rerun", action="store_true", help="explicitly repeat a completed task")
     recover.add_argument("--confirm-stopped", action="store_true", required=True)
     options = parser.parse_args(args)
 
@@ -55,6 +64,14 @@ def main(argv=None):
                     json.dump(result, file, indent=2)
                     file.write("\n")
                 return 0
+        elif options.action == "agent":
+            job, prompt = load_task(options.workspace, options.name)
+            command = provider_command(options.provider, options.executable, dry_run=options.dry_run)
+            if options.dry_run:
+                result = {"task": job, "provider": options.provider, "command": command}
+            else:
+                result = run_job(options.state_dir, options.workspace, job, command,
+                                 rerun=options.rerun, stdin_payload=prompt)
         elif options.action == "recover":
             if not options.task:
                 recover.error("--task is required")

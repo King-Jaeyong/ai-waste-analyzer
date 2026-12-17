@@ -101,6 +101,36 @@ lets you control the executable and its permissions. If a run is interrupted,
 verify the process and its children have stopped, then run
 `agentops recover --task build --confirm-stopped` from the same workspace.
 
+## Run a registered Claude Code or Codex task
+
+The launcher is available in the v1.1 development source. Install the source
+checkout with `python -m pip install .`, and use an installed provider CLI.
+Register a shared job in `.agentops/tasks.json` in your workspace. See the
+[example config](examples/agent-tasks/tasks.json) and
+[example prompt](examples/agent-tasks/readme-review.md); copy both to the
+corresponding paths inside `.agentops/`.
+
+```sh
+agentops agent readme-review --provider codex --dry-run
+agentops agent readme-review --provider claude
+agentops agent readme-review --provider codex
+```
+
+`--dry-run` shows the job ID and command without showing the prompt or
+starting a provider. A real run sends the prompt on stdin. With the same
+workspace and state directory, the guard blocks a concurrent run and records
+a successful CLI exit as completion. A changed prompt gets a new job ID.
+For recurring runs with an unchanged prompt, set a new task name for each
+period or use `--rerun` deliberately. If a run was interrupted, use the job ID
+shown by `--dry-run` with `agentops recover --task ... --confirm-stopped` after
+verifying it has stopped. A successful CLI exit does not certify the answer.
+
+The supported workflow is read-only repository review. Claude Code uses
+plan mode with Read, Glob and Grep, and Codex uses its read-only sandbox.
+Use a trusted workspace. Windows requires the native provider executable.
+The [recorded demo](docs/agent-launch-demo.md) shows the lock and duplicate
+rejection without using either model. Actual token savings remain unmeasured.
+
 ## Development
 
 Run `python -m unittest discover -s tests -v`. CI runs the suite and checks a wheel install on Windows and Linux. The project is MIT licensed.
